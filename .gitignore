@@ -17,6 +17,13 @@ history.db-shm
 __pycache__/
 *.py[cod]
 
+# Test and coverage artifacts
+.coverage
+.coverage.*
+htmlcov/
+test-results/
+playwright-report/
+
 # Editor and operating-system files
 .DS_Store
 *.swp

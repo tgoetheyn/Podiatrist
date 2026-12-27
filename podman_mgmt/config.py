@@ -13,6 +13,7 @@ DEFAULTS = {
     'github_token': '',
     'notify_success': False,
     'health_timeout': 60,
+    'allow_insecure_http': False,
     'repos': {},
     'schedules': {},
 }

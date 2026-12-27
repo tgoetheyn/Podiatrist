@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Podiatrist</title>
   <link rel="stylesheet" href="/static/style.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#128230;</text></svg>">
+  <link rel="icon" type="image/jpeg" href="/static/assets/podiatrist-logo.jpg">
 </head>
 <body>
   <div id="app">
     <!-- Login / Setup view -->
     <div id="view-auth" class="auth-container hidden">
       <div class="auth-card">
-        <div class="auth-logo">&#128230;</div>
+        <img class="auth-logo" src="/static/assets/podiatrist-logo.jpg" alt="Podiatrist">
         <h1 class="auth-title">Podiatrist</h1>
         <p class="auth-subtitle" id="auth-subtitle">Sign in to continue</p>
         <form id="form-auth" autocomplete="off">
@@ -38,12 +38,12 @@
     <div id="view-main" class="hidden">
       <nav class="sidebar">
         <div class="sidebar-header">
-          <span class="sidebar-logo">&#128230;</span>
+          <img class="sidebar-logo" src="/static/assets/podiatrist-logo.jpg" alt="">
           <span class="sidebar-title">Podiatrist</span>
         </div>
         <ul class="sidebar-nav">
           <li><a href="#" data-view="targets" class="nav-link active">
-            <span class="nav-icon">&#128230;</span> Targets</a></li>
+            <span class="nav-icon">&#128230;</span><span>Podman Apps</span></a></li>
           <li><a href="#" data-view="jobs" class="nav-link">
             <span class="nav-icon">J</span> Jobs</a></li>
           <li><a href="#" data-view="schedules" class="nav-link">
@@ -57,11 +57,16 @@
       </nav>
 
       <main class="main-content">
-        <!-- Targets (merged dashboard + updates) -->
+        <!-- Podman Apps (merged dashboard + updates) -->
         <section id="page-targets" class="page hidden">
           <div class="page-header">
-            <h2>Targets</h2>
+            <h2>Podman Apps</h2>
             <button class="btn btn-secondary" id="btn-refresh-targets">Refresh</button>
+          </div>
+          <div class="target-search">
+            <input type="search" id="target-search" autocomplete="off"
+                   placeholder="Search apps by name, image, or repository..."
+                   aria-label="Search Podman apps">
           </div>
           <div id="targets-status" class="status-banner hidden"></div>
 
@@ -78,7 +83,7 @@
                   <input type="checkbox" id="opt-strict"> Strict
                 </label>
                 <label class="checkbox-label">
-                  <input type="checkbox" id="opt-no-prune"> Skip prune
+                  <input type="checkbox" id="opt-no-prune"> Skip old-image cleanup
                 </label>
               </div>
               <div class="form-actions" style="justify-content:flex-start">
@@ -123,7 +128,7 @@
             <button class="btn btn-primary" id="btn-new-schedule">New Schedule</button>
           </div>
           <p class="form-hint" style="margin:-12px 0 16px">
-            Click a schedule to view details and add/remove targets.
+            Click a schedule to edit its name, calendar, targets, and options. Hover over an option for details.
           </p>
           <div id="schedules-list"></div>
 
@@ -141,30 +146,51 @@
                 <div class="form-row form-row-inline">
                   <div class="form-group">
                     <label for="sched-calendar">Calendar spec</label>
-                    <input type="text" id="sched-calendar" placeholder="Sun 04:00">
+                    <input type="text" id="sched-calendar" placeholder="Sun 04:00"
+                           title="Systemd calendar expression, for example 'Sun 04:00' or 'daily'.">
                   </div>
                   <div class="form-group">
                     <label for="sched-interval">or Interval</label>
-                    <input type="text" id="sched-interval" placeholder="12h / 7d">
+                    <input type="text" id="sched-interval" placeholder="12h / 7d"
+                           title="Systemd time span between runs, for example '12h' or '7d'.">
                   </div>
                 </div>
                 <div class="form-row">
                   <div class="form-group">
-                    <label>Targets (none selected = all)</label>
+                    <label>Targets</label>
+                    <div class="sched-group-options">
+                      <label class="checkbox-label" title="Run this schedule for every discovered Podman app.">
+                        <input type="checkbox" id="sched-all"> All
+                      </label>
+                      <label class="checkbox-label" title="Run this schedule for every Compose app.">
+                        <input type="checkbox" id="sched-group-compose" value="compose:*" data-type="compose"> Compose
+                      </label>
+                      <label class="checkbox-label" title="Run this schedule for every Quadlet app.">
+                        <input type="checkbox" id="sched-group-quadlet" value="quadlet:*" data-type="quadlet"> Quadlet
+                      </label>
+                    </div>
                     <div class="target-checkboxes" id="sched-targets"></div>
                   </div>
                 </div>
                 <div class="form-row form-row-inline">
-                  <label class="checkbox-label">
+                  <label class="checkbox-label"
+                         title="Pull images and check for breaking changes without restarting containers. Image tags are restored afterwards.">
                     <input type="checkbox" id="sched-dry-run"> Dry run
                   </label>
-                  <label class="checkbox-label">
+                  <label class="checkbox-label"
+                         title="Update even when breaking changes are detected.">
                     <input type="checkbox" id="sched-force"> Force
                   </label>
-                  <label class="checkbox-label">
+                  <label class="checkbox-label"
+                         title="Also block the update when the breaking-change check is inconclusive.">
                     <input type="checkbox" id="sched-strict"> Strict
                   </label>
-                  <label class="checkbox-label">
+                  <label class="checkbox-label"
+                         title="After a successful update, remove only superseded images of updated apps. Images still used by any app or container are kept.">
+                    <input type="checkbox" id="sched-prune" checked> Remove old images
+                  </label>
+                  <label class="checkbox-label"
+                         title="Create the schedule without enabling or starting its systemd timer.">
                     <input type="checkbox" id="sched-disabled"> Create disabled
                   </label>
                 </div>
@@ -188,8 +214,13 @@
               <form id="form-settings">
                 <div class="form-group">
                   <label for="set-discord">Discord Webhook URL</label>
-                  <input type="text" id="set-discord" placeholder="https://discord.com/api/webhooks/...">
+                  <div class="discord-webhook-row">
+                    <input type="text" id="set-discord" placeholder="https://discord.com/api/webhooks/...">
+                    <button type="button" class="btn btn-secondary" id="btn-test-discord"
+                            title="Send a test message using the entered URL, or the saved webhook when blank.">Test</button>
+                  </div>
                   <small class="form-hint" id="hint-discord"></small>
+                  <small class="form-hint">Test uses the entered URL without saving it, or the saved webhook when the field is blank.</small>
                 </div>
                 <div class="form-group">
                   <label for="set-github">GitHub Token</label>
@@ -209,23 +240,6 @@
                   <button type="submit" class="btn btn-primary">Save Settings</button>
                 </div>
               </form>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-header"><h3>Repository Mapping</h3></div>
-            <div class="card-body">
-              <p class="form-hint">Map image or target names to GitHub repos for breaking-change detection. Use <code>skip</code> to disable checking, or leave empty to auto-detect.</p>
-              <div id="repos-list" class="repos-list"></div>
-              <div class="form-row form-row-inline" style="margin-top:12px">
-                <div class="form-group" style="flex:2">
-                  <input type="text" id="repo-key" placeholder="image or target name">
-                </div>
-                <div class="form-group" style="flex:2">
-                  <input type="text" id="repo-value" placeholder="owner/repo or skip">
-                </div>
-                <button class="btn btn-secondary" id="btn-add-repo">Add</button>
-              </div>
             </div>
           </div>
         </section>

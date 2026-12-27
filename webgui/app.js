@@ -15,7 +15,8 @@
     updateRunning: false,
     eventSource: null,
     currentView: 'targets',
-    expandedTargets: {},
+    targetSearch: '',
+    expandedTarget: null,
     expandedSchedules: {},
     expandedJobs: {},
   };
@@ -219,21 +220,75 @@
 
   function renderTargets() {
     var list = $('targets-list');
+    var query = state.targetSearch.trim().toLowerCase();
+    var visible = state.targets.filter(function (t) {
+      if (!query) return true;
+      var haystack = [
+        t.name,
+        t.type,
+        t.target_repo || '',
+        (t.images || []).join(' '),
+        (t.repos || []).map(function (r) { return r.repo || ''; }).join(' '),
+      ].join(' ').toLowerCase();
+      return haystack.indexOf(query) !== -1;
+    });
+
     list.innerHTML = '';
+    updateSelectedCount();
     if (!state.targets.length) {
       var empty = el('div', 'empty-state');
-      empty.innerHTML = '<div class="empty-icon">&#128230;</div><p>No targets found.<br>Check that compose_dir and quadlet_dir are configured correctly.</p>';
+      empty.appendChild(el('p', '',
+        'No Podman apps found. Check that compose_dir and quadlet_dir are configured correctly.'));
       list.appendChild(empty);
       return;
     }
-    state.targets.forEach(function (t) {
+    if (!visible.length) {
+      var noMatches = el('div', 'empty-state');
+      noMatches.appendChild(el('p', '', 'No Podman apps match your search.'));
+      list.appendChild(noMatches);
+      return;
+    }
+    visible.forEach(function (t) {
       list.appendChild(buildTargetRow(t));
     });
-    updateSelectedCount();
+  }
+
+  function targetRepoStatus(t) {
+    var images = t.repos || [];
+    var mapped = images.filter(function (r) { return !!r.repo; });
+    var skipped = images.filter(function (r) { return r.source === 'skip'; });
+
+    if (!images.length) {
+      if (t.target_repo === 'skip') {
+        return { label: 'Checks skipped', className: 'skipped',
+          title: 'Breaking-change checks are disabled for this app.' };
+      }
+      if (t.target_repo) {
+        return { label: 'Repo mapped', className: 'mapped',
+          title: 'GitHub repository: ' + t.target_repo };
+      }
+    } else if (mapped.length === images.length) {
+      var names = mapped.map(function (r) { return r.repo; })
+        .filter(function (repo, index, all) { return all.indexOf(repo) === index; });
+      return { label: 'Repo mapped', className: 'mapped',
+        title: 'GitHub repository: ' + names.join(', ') };
+    } else if (skipped.length === images.length) {
+      return { label: 'Checks skipped', className: 'skipped',
+        title: 'Breaking-change checks are disabled for all images of this app.' };
+    } else if (mapped.length || skipped.length) {
+      return { label: 'Partial repo mapping', className: 'partial',
+        title: mapped.length + ' of ' + images.length +
+          ' images have a repository mapping; ' + skipped.length +
+          ' have checks skipped.' };
+    }
+
+    return { label: 'No repo mapping', className: 'missing',
+      title: 'No explicit app or image repository mapping. Expand the app to add one; automatic image-label detection may still apply.' };
   }
 
   function buildTargetRow(t) {
     var row = el('div', 'target-row');
+    var targetKey = t.type + ':' + t.name;
     row.dataset.name = t.name;
 
     var main = el('div', 'target-row-main');
@@ -249,6 +304,12 @@
 
     main.appendChild(el('span', 'target-name', t.name));
     main.appendChild(el('span', 'target-type ' + t.type, t.type));
+
+    var repoStatus = targetRepoStatus(t);
+    var repoBadge = el('span',
+      'target-repo-status ' + repoStatus.className, repoStatus.label);
+    repoBadge.title = repoStatus.title;
+    main.appendChild(repoBadge);
 
     var imgCount = (t.images || []).length;
     main.appendChild(el('span', 'target-meta',
@@ -267,17 +328,27 @@
     var details = el('div', 'target-details hidden');
     buildTargetDetails(details, t);
 
-    if (state.expandedTargets[t.name]) {
+    if (state.expandedTarget === targetKey) {
       details.classList.remove('hidden');
       chevron.classList.add('expanded');
       row.classList.add('expanded');
     }
 
     main.addEventListener('click', function () {
-      var nowHidden = details.classList.toggle('hidden');
-      chevron.classList.toggle('expanded', !nowHidden);
-      row.classList.toggle('expanded', !nowHidden);
-      state.expandedTargets[t.name] = !nowHidden;
+      var opening = details.classList.contains('hidden');
+      if (opening) {
+        document.querySelectorAll('#targets-list .target-row.expanded')
+          .forEach(function (openRow) {
+            if (openRow === row) return;
+            openRow.classList.remove('expanded');
+            openRow.querySelector('.target-details').classList.add('hidden');
+            openRow.querySelector('.target-chevron').classList.remove('expanded');
+          });
+      }
+      details.classList.toggle('hidden', !opening);
+      chevron.classList.toggle('expanded', opening);
+      row.classList.toggle('expanded', opening);
+      state.expandedTarget = opening ? targetKey : null;
     });
 
     row.appendChild(main);
@@ -298,6 +369,7 @@
     addItem('Path', t.path);
     if (t.type === 'quadlet' && t.service) addItem('Service', t.service);
     container.appendChild(grid);
+    container.appendChild(buildTargetRepoMapping(t));
 
     if (t.images && t.images.length) {
       container.appendChild(el('div', 'detail-label', 'Images'));
@@ -324,6 +396,86 @@
       });
       container.appendChild(containers);
     }
+  }
+
+  function buildTargetRepoMapping(t) {
+    var section = el('div', 'target-repo-mapping');
+    section.appendChild(el('div', 'detail-label', 'Repository Mapping'));
+
+    var row = el('div', 'target-repo-form');
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'target-repo-input';
+    input.value = t.target_repo || '';
+    input.placeholder = 'owner/repo or GitHub URL';
+    input.setAttribute('aria-label', 'Git repository for ' + t.name);
+
+    var fetchBtn = el('button', 'btn btn-secondary btn-sm', 'Fetch gitrepo');
+    var saveBtn = el('button', 'btn btn-primary btn-sm', 'Save Mapping');
+    fetchBtn.type = 'button';
+    saveBtn.type = 'button';
+    row.appendChild(input);
+    row.appendChild(fetchBtn);
+    row.appendChild(saveBtn);
+    section.appendChild(row);
+    section.appendChild(el('small', 'form-hint',
+      'App default for changelog checks. GitHub repositories are verified before saving. Leave empty and save for automatic detection, or use skip. Image-specific mappings configured with the CLI take precedence.'));
+
+    fetchBtn.addEventListener('click', function () {
+      fetchTargetRepo(t, input, fetchBtn);
+    });
+    saveBtn.addEventListener('click', function () {
+      saveTargetRepo(t, input, saveBtn);
+    });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveTargetRepo(t, input, saveBtn);
+      }
+    });
+    return section;
+  }
+
+  function targetRepoPath(t, action) {
+    return '/api/targets/' + encodeURIComponent(t.name) + '/' + action;
+  }
+
+  function fetchTargetRepo(t, input, button) {
+    button.disabled = true;
+    api(targetRepoPath(t, 'fetch-repo'), {
+      method: 'POST',
+      body: { type: t.type },
+    }).then(function (data) {
+      input.value = data.repo;
+      input.focus();
+      toast('Found ' + data.repo + ' from ' + data.image +
+        '. Review it and click Save Mapping.', 'success');
+    }).catch(function (err) {
+      toast('Could not fetch gitrepo: ' + err.message, 'error');
+    }).then(function () {
+      button.disabled = false;
+    });
+  }
+
+  function saveTargetRepo(t, input, button) {
+    button.disabled = true;
+    button.textContent = 'Verifying...';
+    api(targetRepoPath(t, 'repo'), {
+      method: 'POST',
+      body: { type: t.type, repo: input.value.trim() },
+    }).then(function (data) {
+      toast(data.repo ? 'Repository mapping saved for ' + t.name
+        : 'Repository mapping cleared for ' + t.name, 'success');
+      fetchTargets().then(renderTargets).catch(function (err) {
+        toast('Mapping saved, but the app list could not be refreshed: ' +
+          err.message, 'error');
+      });
+    }).catch(function (err) {
+      toast('Failed to save repository: ' + err.message, 'error');
+    }).then(function () {
+      button.disabled = false;
+      button.textContent = 'Save Mapping';
+    });
   }
 
   function getSelectedTargets() {
@@ -626,21 +778,115 @@
     return card;
   }
 
+  function scheduleTypeBoxes(container, type) {
+    return Array.from(container.querySelectorAll('input[data-type="' + type + '"]'));
+  }
+
+  function updateScheduleGroup(groupCb, container) {
+    var boxes = scheduleTypeBoxes(container, groupCb.dataset.type);
+    if (!boxes.length) {
+      groupCb.checked = false;
+      groupCb.indeterminate = false;
+      return;
+    }
+    var checked = boxes.filter(function (cb) { return cb.checked; }).length;
+    groupCb.checked = checked === boxes.length;
+    groupCb.indeterminate = checked > 0 && checked < boxes.length;
+  }
+
+  function toggleScheduleGroup(groupCb, container) {
+    var checked = groupCb.checked;
+    groupCb.indeterminate = false;
+    scheduleTypeBoxes(container, groupCb.dataset.type).forEach(function (cb) {
+      cb.checked = checked;
+      cb.dispatchEvent(new Event('change'));
+    });
+    updateScheduleGroup(groupCb, container);
+  }
+
+  function appendScheduleGroupTargets(targets, container, groupCb) {
+    if (groupCb.checked && !groupCb.indeterminate) {
+      targets.push(groupCb.value);
+      return;
+    }
+    scheduleTypeBoxes(container, groupCb.dataset.type).forEach(function (cb) {
+      if (cb.checked) targets.push(cb.value);
+    });
+  }
+
   function buildSchedulePanel(panel, s) {
     panel.innerHTML = '';
     var current = s.targets || ['*'];
     var allSelected = current.indexOf('*') !== -1;
 
+    var editFields = el('div', 'form-row form-row-inline sched-edit-fields');
+    var nameGroup = el('div', 'form-group');
+    nameGroup.appendChild(el('label', '', 'Name'));
+    var nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'sched-edit-name';
+    nameInput.value = s.name;
+    nameInput.required = true;
+    nameInput.title = 'Rename the schedule and its systemd service and timer units.';
+    nameInput.setAttribute('aria-label', 'Schedule name');
+    nameGroup.appendChild(nameInput);
+    editFields.appendChild(nameGroup);
+
+    if (s.calendar) {
+      var calendarGroup = el('div', 'form-group');
+      calendarGroup.appendChild(el('label', '', 'Calendar spec'));
+      var calendarInput = document.createElement('input');
+      calendarInput.type = 'text';
+      calendarInput.className = 'sched-edit-calendar';
+      calendarInput.value = s.calendar;
+      calendarInput.required = true;
+      calendarInput.placeholder = 'Sun 04:00';
+      calendarInput.title = 'Systemd calendar expression, for example "Sun 04:00" or "daily".';
+      calendarInput.setAttribute('aria-label', 'Calendar spec');
+      calendarGroup.appendChild(calendarInput);
+      editFields.appendChild(calendarGroup);
+    }
+    panel.appendChild(editFields);
+
     panel.appendChild(el('div', 'detail-label', 'Targets'));
 
+    var groupOptions = el('div', 'sched-group-options');
     var allLabel = el('label', 'checkbox-label sched-all-label');
+    allLabel.title = 'Run this schedule for every discovered Podman app.';
     var allCb = document.createElement('input');
     allCb.type = 'checkbox';
     allCb.className = 'sched-all-cb';
     allCb.checked = allSelected;
     allLabel.appendChild(allCb);
-    allLabel.appendChild(el('span', '', 'All targets (*)'));
-    panel.appendChild(allLabel);
+    allLabel.appendChild(el('span', '', 'All'));
+    groupOptions.appendChild(allLabel);
+
+    var composeLabel = el('label', 'checkbox-label');
+    composeLabel.title = 'Run this schedule for every Compose app.';
+    var composeCb = document.createElement('input');
+    composeCb.type = 'checkbox';
+    composeCb.className = 'sched-group-compose';
+    composeCb.value = 'compose:*';
+    composeCb.dataset.type = 'compose';
+    composeCb.checked = current.indexOf('compose:*') !== -1;
+    composeCb.disabled = allSelected;
+    composeLabel.appendChild(composeCb);
+    composeLabel.appendChild(el('span', '', 'Compose'));
+    groupOptions.appendChild(composeLabel);
+
+    var quadletLabel = el('label', 'checkbox-label');
+    quadletLabel.title = 'Run this schedule for every Quadlet app.';
+    var quadletCb = document.createElement('input');
+    quadletCb.type = 'checkbox';
+    quadletCb.className = 'sched-group-quadlet';
+    quadletCb.value = 'quadlet:*';
+    quadletCb.dataset.type = 'quadlet';
+    quadletCb.checked = current.indexOf('quadlet:*') !== -1;
+    quadletCb.disabled = allSelected;
+    quadletLabel.appendChild(quadletCb);
+    quadletLabel.appendChild(el('span', '', 'Quadlet'));
+    groupOptions.appendChild(quadletLabel);
+    panel.appendChild(groupOptions);
 
     var targetList = el('div', 'sched-target-list');
     state.targets.forEach(function (t) {
@@ -648,17 +894,35 @@
       var cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.value = t.name;
-      cb.checked = !allSelected && current.indexOf(t.name) !== -1;
+      cb.dataset.type = t.type;
+      cb.checked = !allSelected && (current.indexOf(t.name) !== -1 ||
+        current.indexOf(t.type + ':*') !== -1);
       cb.disabled = allSelected;
       label.appendChild(cb);
-      label.appendChild(el('span', '', t.name + ' (' + t.type + ')'));
+      label.appendChild(el('span', '', t.name));
+      var groupCb = t.type === 'compose' ? composeCb : quadletCb;
+      cb.addEventListener('change', function () {
+        updateScheduleGroup(groupCb, targetList);
+      });
       targetList.appendChild(label);
     });
     if (allSelected) targetList.classList.add('disabled');
     panel.appendChild(targetList);
 
+    composeCb.addEventListener('change', function () {
+      toggleScheduleGroup(composeCb, targetList);
+    });
+    quadletCb.addEventListener('change', function () {
+      toggleScheduleGroup(quadletCb, targetList);
+    });
+    updateScheduleGroup(composeCb, targetList);
+    updateScheduleGroup(quadletCb, targetList);
+
     allCb.addEventListener('change', function () {
       targetList.querySelectorAll('input').forEach(function (cb) {
+        cb.disabled = allCb.checked;
+      });
+      [composeCb, quadletCb].forEach(function (cb) {
         cb.disabled = allCb.checked;
       });
       targetList.classList.toggle('disabled', allCb.checked);
@@ -666,13 +930,21 @@
 
     panel.appendChild(el('div', 'detail-label', 'Options'));
     var opts = el('div', 'form-row-inline');
-    [['dry_run', 'Dry run'], ['force', 'Force'], ['strict', 'Strict']]
+    var optionHelp = {
+      dry_run: 'Pull images and check for breaking changes without restarting containers. Image tags are restored afterwards.',
+      force: 'Update even when breaking changes are detected.',
+      strict: 'Also block the update when the breaking-change check is inconclusive.',
+      prune: 'After a successful update, remove only superseded images of updated apps. Images still used by any app or container are kept.',
+    };
+    [['dry_run', 'Dry run'], ['force', 'Force'], ['strict', 'Strict'],
+     ['prune', 'Remove old images']]
       .forEach(function (pair) {
         var label = el('label', 'checkbox-label');
+        label.title = optionHelp[pair[0]];
         var cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.className = 'sched-opt-' + pair[0];
-        cb.checked = !!s[pair[0]];
+        cb.checked = pair[0] === 'prune' ? s.prune !== false : !!s[pair[0]];
         label.appendChild(cb);
         label.appendChild(el('span', '', pair[1]));
         opts.appendChild(label);
@@ -681,7 +953,7 @@
 
     var actions = el('div', 'form-actions');
     actions.style.justifyContent = 'flex-start';
-    var btnSave = el('button', 'btn btn-primary btn-sm', 'Save Changes');
+    var btnSave = el('button', 'btn btn-primary btn-sm sched-save', 'Save Changes');
     btnSave.addEventListener('click', function () {
       saveSchedule(s.name, panel);
     });
@@ -695,27 +967,54 @@
       targets = ['*'];
     } else {
       targets = [];
-      panel.querySelectorAll('.sched-target-list input:checked')
-        .forEach(function (cb) { targets.push(cb.value); });
+      appendScheduleGroupTargets(targets, panel,
+        panel.querySelector('.sched-group-compose'));
+      appendScheduleGroupTargets(targets, panel,
+        panel.querySelector('.sched-group-quadlet'));
       if (!targets.length) {
-        toast('Select at least one target or "All targets"', 'error');
+        toast('Select at least one app group or target, or "All"', 'error');
         return;
       }
     }
+    var newName = panel.querySelector('.sched-edit-name').value.trim();
+    if (!newName) {
+      toast('Schedule name cannot be empty', 'error');
+      return;
+    }
     var body = {
+      name: newName,
       targets: targets,
       dry_run: panel.querySelector('.sched-opt-dry_run').checked,
       force: panel.querySelector('.sched-opt-force').checked,
       strict: panel.querySelector('.sched-opt-strict').checked,
+      prune: panel.querySelector('.sched-opt-prune').checked,
     };
+    var calendarInput = panel.querySelector('.sched-edit-calendar');
+    if (calendarInput) {
+      var calendar = calendarInput.value.trim();
+      if (!calendar) {
+        toast('Calendar spec cannot be empty', 'error');
+        return;
+      }
+      body.calendar = calendar;
+    }
+
+    var saveBtn = panel.querySelector('.sched-save');
+    saveBtn.disabled = true;
     api('/api/schedules/' + encodeURIComponent(name),
         { method: 'POST', body: body })
-      .then(function () {
-        toast('Schedule "' + name + '" updated', 'success');
+      .then(function (data) {
+        var updatedName = data.name || newName;
+        delete state.expandedSchedules[name];
+        state.expandedSchedules[updatedName] = true;
+        toast('Schedule "' + updatedName + '" updated', 'success');
         fetchSchedules().then(renderSchedules);
       })
       .catch(function (err) {
         toast('Failed to update schedule: ' + err.message, 'error');
+      })
+      .then(function () {
+        saveBtn.disabled = false;
       });
   }
 
@@ -751,6 +1050,17 @@
       });
   }
 
+  function updateScheduleFormTargetState() {
+    var disabled = $('sched-all').checked;
+    ['sched-group-compose', 'sched-group-quadlet'].forEach(function (id) {
+      $(id).disabled = disabled;
+    });
+    $('sched-targets').querySelectorAll('input').forEach(function (cb) {
+      cb.disabled = disabled;
+    });
+    $('sched-targets').classList.toggle('disabled', disabled);
+  }
+
   function renderScheduleFormTargets() {
     var container = $('sched-targets');
     if (!container) return;
@@ -760,35 +1070,51 @@
       var cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.value = t.name;
+      cb.dataset.type = t.type;
       cb.addEventListener('change', function () {
         label.classList.toggle('checked', cb.checked);
+        var group = $(t.type === 'compose' ? 'sched-group-compose' : 'sched-group-quadlet');
+        updateScheduleGroup(group, container);
       });
       label.appendChild(cb);
       label.appendChild(el('span', '', t.name));
-      label.appendChild(el('span', 'tc-type', t.type));
       container.appendChild(label);
     });
+    updateScheduleGroup($('sched-group-compose'), container);
+    updateScheduleGroup($('sched-group-quadlet'), container);
+    updateScheduleFormTargetState();
   }
 
   function createSchedule(e) {
     e.preventDefault();
     var targets = [];
-    $('sched-targets').querySelectorAll('input[type="checkbox"]:checked')
-      .forEach(function (cb) { targets.push(cb.value); });
+    if ($('sched-all').checked) {
+      targets = ['*'];
+    } else {
+      ['sched-group-compose', 'sched-group-quadlet'].forEach(function (id) {
+        appendScheduleGroupTargets(targets, $('sched-targets'), $(id));
+      });
+      if (!targets.length) {
+        toast('Select at least one app group or target, or "All"', 'error');
+        return;
+      }
+    }
     var body = {
       name: $('sched-name').value.trim(),
       calendar: $('sched-calendar').value.trim() || null,
       interval: $('sched-interval').value.trim() || null,
-      targets: targets.length ? targets : ['*'],
+      targets: targets,
       dry_run: $('sched-dry-run').checked,
       force: $('sched-force').checked,
       strict: $('sched-strict').checked,
+      prune: $('sched-prune').checked,
       disabled: $('sched-disabled').checked,
     };
     api('/api/schedules', { method: 'POST', body: body })
       .then(function () {
         toast('Schedule "' + body.name + '" created', 'success');
         $('form-schedule').reset();
+        renderScheduleFormTargets();
         $('schedule-form-card').classList.add('hidden');
         fetchSchedules().then(renderSchedules);
       })
@@ -815,29 +1141,8 @@
         : 'Not set (rate limits apply)';
       $('set-health-timeout').value = data.health_timeout;
       $('set-notify-success').checked = data.notify_success;
-      renderRepos(data.repos);
     }).catch(function (err) {
       toast('Failed to load config: ' + err.message, 'error');
-    });
-  }
-
-  function renderRepos(repos) {
-    var list = $('repos-list');
-    list.innerHTML = '';
-    var keys = Object.keys(repos || {}).sort();
-    if (!keys.length) {
-      list.appendChild(el('p', 'form-hint', 'No repository mappings configured.'));
-      return;
-    }
-    keys.forEach(function (key) {
-      var entry = el('div', 'repo-entry');
-      entry.appendChild(el('span', 'repo-key', key));
-      entry.appendChild(el('span', 'repo-arrow', '->'));
-      entry.appendChild(el('span', 'repo-value', repos[key]));
-      var btn = el('button', 'btn btn-danger btn-sm', 'Remove');
-      btn.addEventListener('click', function () { deleteRepo(key); });
-      entry.appendChild(btn);
-      list.appendChild(entry);
     });
   }
 
@@ -862,35 +1167,20 @@
       });
   }
 
-  function addRepo() {
-    var key = $('repo-key').value.trim();
-    var value = $('repo-value').value.trim();
-    if (!key || !value) {
-      toast('Both key and value are required', 'error');
-      return;
-    }
-    api('/api/config', {
+  function testDiscord() {
+    var button = $('btn-test-discord');
+    button.disabled = true;
+    button.textContent = 'Testing...';
+    api('/api/config/test-discord', {
       method: 'POST',
-      body: { set_repo: { key: key, value: value } },
-    }).then(function () {
-      toast('Repo mapping added', 'success');
-      $('repo-key').value = '';
-      $('repo-value').value = '';
-      loadConfig();
+      body: { webhook: $('set-discord').value.trim() },
+    }).then(function (data) {
+      toast(data.message || 'Test message sent to Discord.', 'success');
     }).catch(function (err) {
-      toast('Failed: ' + err.message, 'error');
-    });
-  }
-
-  function deleteRepo(key) {
-    api('/api/config', {
-      method: 'POST',
-      body: { delete_repo: key },
+      toast('Discord test failed: ' + err.message, 'error');
     }).then(function () {
-      toast('Repo mapping removed', 'success');
-      loadConfig();
-    }).catch(function (err) {
-      toast('Failed: ' + err.message, 'error');
+      button.disabled = false;
+      button.textContent = 'Test';
     });
   }
 
@@ -921,6 +1211,10 @@
     });
 
     // Targets
+    $('target-search').addEventListener('input', function (e) {
+      state.targetSearch = e.target.value;
+      renderTargets();
+    });
     $('btn-refresh-targets').addEventListener('click', refreshAll);
     $('btn-update-all').addEventListener('click', function () {
       runUpdate([], true);
@@ -946,11 +1240,17 @@
     $('btn-cancel-schedule').addEventListener('click', function () {
       $('schedule-form-card').classList.add('hidden');
     });
+    $('sched-all').addEventListener('change', updateScheduleFormTargetState);
+    ['sched-group-compose', 'sched-group-quadlet'].forEach(function (id) {
+      $(id).addEventListener('change', function () {
+        toggleScheduleGroup(this, $('sched-targets'));
+      });
+    });
     $('form-schedule').addEventListener('submit', createSchedule);
 
     // Settings
     $('form-settings').addEventListener('submit', saveSettings);
-    $('btn-add-repo').addEventListener('click', addRepo);
+    $('btn-test-discord').addEventListener('click', testDiscord);
 
     // Poll update status periodically
     setInterval(function () {

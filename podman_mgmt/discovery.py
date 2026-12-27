@@ -66,7 +66,7 @@ def resolve_targets(cfg, names, want_all=False):
     """Map CLI target names to Target objects.
 
     Accepts bare names (compose stack or quadlet container), 'compose:<name>',
-    'quadlet:<name>' and '*' / --all for everything.
+    'quadlet:<name>', 'compose:*', 'quadlet:*' and '*' / --all for everything.
     Returns (targets, unknown_names).
     """
     all_targets = discover_all(cfg)
@@ -75,7 +75,10 @@ def resolve_targets(cfg, names, want_all=False):
     resolved, unknown = [], []
     for name in names:
         name = name.rstrip('/')
-        if name.startswith('compose:'):
+        if name in ('compose:*', 'quadlet:*'):
+            target_type = name.split(':', 1)[0]
+            match = [t for t in all_targets if t.type == target_type]
+        elif name.startswith('compose:'):
             match = [t for t in all_targets
                      if t.type == 'compose' and t.name == name[len('compose:'):]]
         elif name.startswith('quadlet:'):

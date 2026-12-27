@@ -16,6 +16,7 @@ Podiatrist itself uses only the Python standard library, including SQLite.
 git clone https://github.com/tgoetheyn/Podiatrist.git
 cd Podiatrist
 cp config.example.json config.json
+chmod 600 config.json
 chmod +x podman-mgmt podman-mgmt-web
 ```
 
@@ -27,19 +28,35 @@ Discover targets without changing anything:
 ./podman-mgmt list
 ```
 
+## Install as a systemd service
+
+Run the installer from the checkout. It preserves an existing `config.json`, creates one from `config.example.json` only when absent, and starts the web GUI on `127.0.0.1`:
+
+```bash
+sudo scripts/install.sh --port 9449
+```
+
+To use a different port:
+
+```bash
+sudo scripts/install.sh --port 9450
+```
+
+Review `config.json` and keep it private with `chmod 600 config.json` before adding secrets. Re-running the installer with a different port updates the unit and restarts an active service. The default port is 9449 when `--port` is omitted.
+
 ## Run the web GUI
 
 ```bash
 ./podman-mgmt-web --host 127.0.0.1 --port 9449
 ```
 
-Open `http://127.0.0.1:9449`. On the first visit, create the administrator account. Passwords must contain at least eight characters.
+Open `http://localhost:9449`. On the first visit, create the administrator account. Passwords must contain at least eight characters. Use `localhost`, not `127.0.0.1`, for persistent local login in Chromium.
 
-For access from another machine, use an HTTPS reverse proxy rather than exposing the built-in HTTP server directly. See [Security](SECURITY.md).
+For remote access, use an HTTPS reverse proxy. On a trusted LAN only, you can instead set `allow_insecure_http: true` in `config.json` and restart the service. This deliberately permits unencrypted login traffic and non-`Secure` session cookies. See [Security](SECURITY.md) before choosing a remote-access mode.
 
-## systemd service
+## Manual systemd service
 
-The following example assumes the application is installed in `/opt/podiatrist`. Adjust both paths for your installation.
+As an alternative to the installer, the following example assumes the application is installed in `/opt/podiatrist`. Adjust both paths and the port for your installation.
 
 Create `/etc/systemd/system/podman-mgmt-web.service`:
 

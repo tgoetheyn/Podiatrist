@@ -408,11 +408,12 @@ def execute_update(cfg, out, targets_args, want_all=False, dry_run=False,
     run_id = run_id or secrets.token_hex(8)
     targets_args = list(targets_args)
     dry_run = bool(dry_run or check_only)
+    prune = not no_prune
     options = {
         'dry_run': dry_run,
         'force': bool(force),
         'strict': bool(strict),
-        'prune': not no_prune,
+        'prune': prune,
     }
 
     def requested_targets():
@@ -447,8 +448,9 @@ def execute_update(cfg, out, targets_args, want_all=False, dry_run=False,
             dry_run = dry_run or sched.get('dry_run', False)
             force = force or sched.get('force', False)
             strict = strict or sched.get('strict', False)
+            prune = prune and bool(sched.get('prune', True))
             options.update(dry_run=bool(dry_run), force=bool(force),
-                           strict=bool(strict))
+                           strict=bool(strict), prune=prune)
             job.set_options(options, requested_targets())
 
         lock = UpdateLock(lock_path or DEFAULT_LOCK_PATH)
@@ -465,7 +467,7 @@ def execute_update(cfg, out, targets_args, want_all=False, dry_run=False,
         job.set_targets(targets)
         updater = Updater(cfg, job_out, dry_run=dry_run,
                           check_only=check_only, force=force, strict=strict,
-                          prune=not no_prune)
+                          prune=prune)
         results = updater.update_all(targets)
         lock.release()
         lock = None

@@ -1,6 +1,7 @@
 """Command-line interface for Podiatrist."""
 
 import argparse
+import getpass
 import os
 
 from . import breaking
@@ -22,10 +23,17 @@ def build_parser():
 
     sub.add_parser('list', help='List discovered stacks and containers')
 
+    p_reset = sub.add_parser(
+        'reset-password', help='Reset a web GUI password (CLI only)')
+    p_reset.add_argument('username', help='existing web GUI username')
+    p_reset.add_argument(
+        '--auth-file', default=os.path.join(config_mod.MGMT_DIR, '.webgui_auth.json'),
+        help='credential store path (default: beside the executable)')
+
     p_update = sub.add_parser('update', help='Update targets')
     p_update.add_argument('targets', nargs='*',
                           help="stack/container names, 'compose:<name>', "
-                               "'quadlet:<name>' or '*'")
+                               "'quadlet:<name>', 'compose:*', 'quadlet:*' or '*'")
     p_update.add_argument('--all', action='store_true', help='update all targets')
     p_update.add_argument('--dry-run', action='store_true',
                           help='pull + check, but restart nothing and restore tags')
@@ -36,8 +44,9 @@ def build_parser():
     p_update.add_argument('--strict', action='store_true',
                           help='also block when the breaking-change check '
                                'is inconclusive')
-    p_update.add_argument('--no-prune', action='store_true',
-                          help='do not run podman image prune afterwards')
+    p_update.add_argument(
+        '--no-prune', action='store_true',
+        help='do not remove superseded images of successfully updated apps')
     p_update.add_argument('--schedule', metavar='NAME',
                           help='use the targets/options of schedule NAME '
                                '(used by systemd timers)')
@@ -64,11 +73,14 @@ def build_parser():
     p_create.add_argument('--interval',
                           help='systemd time span, e.g. 12h or 7d')
     p_create.add_argument('--targets', nargs='+', default=['*'],
-                          help='targets to update (default: all)')
+                          help="targets, 'compose:*' or 'quadlet:*' (default: all)")
     p_create.add_argument('--dry-run', action='store_true',
                           help='scheduled runs only check, never restart')
     p_create.add_argument('--force', action='store_true')
     p_create.add_argument('--strict', action='store_true')
+    p_create.add_argument(
+        '--no-prune', action='store_true',
+        help='do not remove superseded images after scheduled updates')
     p_create.add_argument('--disabled', action='store_true',
                           help='create but do not enable the timer')
     sched_sub.add_parser('list', help='List schedules and next runs')
@@ -82,6 +94,8 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     out = Out(color=False if args.no_color else None)
+    if args.command == 'reset-password':
+        return cmd_reset_password(out, args)
     try:
         cfg = config_mod.Config(args.config)
     except config_mod.ConfigError as e:
@@ -140,6 +154,37 @@ def cmd_update(cfg, out, args):
     return result['exit_code']
 
 
+# ---------- password reset (CLI only) ----------
+
+def cmd_reset_password(out, args):
+    from .web import AuthStore
+
+    username = args.username.strip()
+    if not username:
+        out.error('Username cannot be empty')
+        return 1
+    auth = AuthStore(args.auth_file)
+    if username not in auth.users:
+        out.error(f"Web GUI user '{username}' does not exist")
+        return 1
+    try:
+        password = getpass.getpass('New password: ')
+        if len(password) < 8:
+            out.error('Password must contain at least 8 characters')
+            return 1
+        confirmation = getpass.getpass('Confirm new password: ')
+    except (EOFError, KeyboardInterrupt):
+        out.error('Password entry cancelled')
+        return 1
+    if password != confirmation:
+        out.error('Passwords do not match')
+        return 1
+    auth.set_password(username, password)
+    out.ok(f"Password updated for '{username}'. Restart podman-mgmt-web.service "
+           'to invalidate existing sessions.')
+    return 0
+
+
 # ---------- config ----------
 
 def _mask(secret):
@@ -196,7 +241,7 @@ def cmd_schedule(cfg, out, args):
             cfg, out, args.name, calendar=args.calendar,
             interval=args.interval, targets=args.targets,
             dry_run=args.dry_run, force=args.force, strict=args.strict,
-            enabled=not args.disabled)
+            prune=not args.no_prune, enabled=not args.disabled)
         return 0 if ok else 1
     if cmd == 'list':
         schedule_mod.list_schedules(cfg, out)

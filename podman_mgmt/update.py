@@ -6,7 +6,7 @@ after the update, dry-run mode and Discord notifications.
 """
 
 from . import breaking, health, notify
-from .discovery import load_compose_details
+from .discovery import discover_all, load_compose_details
 from .util import run, run_stream
 
 RESULT_OK = 'ok'
@@ -25,6 +25,8 @@ class Updater:
         self.force = force
         self.strict = strict
         self.prune = prune
+        self._previous_image_ids = {}
+        self._cleanup_candidates = set()
 
     # ---------- public entry point ----------
 
@@ -36,15 +38,16 @@ class Updater:
             try:
                 result = self.update_target(target)
                 results[target.name] = result
+                if (self.prune and not self.dry_run and not self.check_only
+                        and result in (RESULT_OK, RESULT_WARN)):
+                    self._record_cleanup_candidates(target)
                 if hasattr(self.out, 'target_finished'):
                     self.out.target_finished(target.name, result)
             finally:
                 if hasattr(self.out, 'set_target'):
                     self.out.set_target(None)
         if self.prune and not self.dry_run and not self.check_only:
-            self.out.line('')
-            self.out.info('Cleaning up unused images (podman image prune -f)...')
-            run(['podman', 'image', 'prune', '-f'])
+            self._cleanup_old_images()
         self._send_success_summary(results)
         return results
 
@@ -81,6 +84,8 @@ class Updater:
                 if (running_name == img or running_name.endswith('/' + img)
                         or running_name.endswith('/' + img + ':latest')):
                     old_ids[img] = running_id
+        self._previous_image_ids[target.name] = {
+            image_id for image_id in old_ids.values() if image_id}
 
         out.line('')
         out.info('[1/3] Pulling latest images...')
@@ -192,6 +197,8 @@ class Updater:
             old_id = r.stdout.strip()
         if not old_id:
             old_id = breaking.image_id(image)
+        if old_id:
+            self._previous_image_ids[target.name] = {old_id}
 
         out.line('')
         out.info('[1/3] Pulling latest image...')
@@ -255,6 +262,78 @@ class Updater:
         self._report_health('after update', post, baseline=pre)
         return self._evaluate(target, pre, post,
                               had_warnings=pull_failed or verdict == RESULT_WARN)
+
+    # ---------- targeted image cleanup ----------
+
+    def _record_cleanup_candidates(self, target):
+        """Remember superseded IDs only when all current IDs are known."""
+        old_ids = self._previous_image_ids.get(target.name, set())
+        if not old_ids:
+            return
+        new_ids = set()
+        for image in target.images:
+            image_id = breaking.image_id(image)
+            if not image_id:
+                self.out.warn(f'Skipping old-image cleanup for {target.name}: '
+                              f'could not inspect current image {image}')
+                return
+            new_ids.add(image_id)
+        self._cleanup_candidates.update(old_ids - new_ids)
+
+    def _configured_image_ids(self):
+        """Return current IDs for every app, or None when safety is unknown."""
+        try:
+            targets = discover_all(self.cfg)
+        except OSError as e:
+            self.out.warn(f'Skipping old-image cleanup: discovery failed: {e}')
+            return None
+        current_ids = set()
+        for target in targets:
+            if target.type == 'compose' and not load_compose_details(target):
+                self.out.warn('Skipping old-image cleanup: could not read '
+                              f'compose config for {target.name}')
+                return None
+            for image in target.images:
+                image_id = breaking.image_id(image)
+                if not image_id:
+                    self.out.warn('Skipping old-image cleanup: could not '
+                                  f'inspect {image} for {target.name}')
+                    return None
+                current_ids.add(image_id)
+        return current_ids
+
+    def _cleanup_old_images(self):
+        """Remove only unreferenced, superseded images of updated apps."""
+        candidates = sorted(self._cleanup_candidates)
+        if not candidates:
+            return
+        self.out.line('')
+        self.out.info('Cleaning up superseded images from updated apps...')
+        current_ids = self._configured_image_ids()
+        if current_ids is None:
+            return
+        for image_id in candidates:
+            short_id = image_id[:12]
+            if image_id in current_ids:
+                self.out.dim(f'Keeping image {short_id}: still current for an app')
+                continue
+            r = run(['podman', 'ps', '-aq', '--filter',
+                     f'ancestor={image_id}'])
+            if r.returncode != 0:
+                self.out.warn(f'Keeping image {short_id}: '
+                              'could not check container usage')
+                continue
+            if r.stdout.split():
+                self.out.dim(f'Keeping image {short_id}: still used by a container')
+                continue
+            self.out.info(f'Removing old image {short_id}...')
+            r = run(['podman', 'image', 'rm', image_id])
+            if r.returncode != 0:
+                detail = (r.stderr or r.stdout).strip()
+                suffix = f': {detail}' if detail else ''
+                self.out.warn(f'Failed to remove image {short_id}{suffix}')
+            else:
+                self.out.ok(f'Removed old image {short_id}')
 
     # ---------- reporting, evaluation, notifications ----------
 

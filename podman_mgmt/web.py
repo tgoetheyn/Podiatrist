@@ -4,8 +4,9 @@ Pure standard library. Serves a single-page app from webgui/ and wraps the
 existing podman_mgmt modules (discovery, update, schedule, config) in a
 JSON REST API. Authentication uses PBKDF2-HMAC-SHA256 password hashing with
 per-user salt; credentials are stored in .webgui_auth.json (chmod 600).
-Session tokens are random, kept in memory, and transmitted via HttpOnly
-SameSite=Strict cookies.
+Session tokens are random, kept in memory, and transmitted via Secure,
+HttpOnly, SameSite=Strict, host-only cookies by default. An explicit
+allow_insecure_http configuration opt-in supports trusted plain-HTTP LANs.
 """
 
 import hashlib
@@ -17,12 +18,14 @@ import queue
 import secrets
 import threading
 import time
+import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config as config_mod
 from . import schedule as schedule_mod
 from . import breaking
+from . import notify
 from .discovery import discover_all, load_compose_details
 from .jobs import HISTORY_DAYS, JobStore, execute_update
 from .util import Out
@@ -34,8 +37,25 @@ LOCK_FILE = os.path.join(MGMT_DIR, '.update.lock')
 
 PBKDF2_ITERATIONS = 600_000
 SESSION_TTL = 6 * 3600  # seconds: stay logged in for 6 hours per device
+SESSION_COOKIE = '__Host-podiatrist_session'
+INSECURE_SESSION_COOKIE = 'podiatrist_session'
 MAX_LOGIN_ATTEMPTS = 5
 LOGIN_WINDOW = 300  # seconds
+
+
+def _valid_discord_webhook(webhook):
+    try:
+        parsed = urllib.parse.urlparse(webhook)
+        host = parsed.hostname or ''
+        discord_host = (host in ('discord.com', 'discordapp.com') or
+                        host.endswith('.discord.com') or
+                        host.endswith('.discordapp.com'))
+        return (parsed.scheme == 'https' and discord_host and
+                parsed.port in (None, 443) and
+                parsed.path.startswith('/api/webhooks/') and
+                not parsed.username and not parsed.password)
+    except ValueError:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +141,7 @@ class SessionManager:
             expiry = self._sessions.get(token)
             if expiry is None:
                 return False
-            if time.monotonic() > expiry:
+            if time.monotonic() >= expiry:
                 del self._sessions[token]
                 return False
             return True
@@ -133,7 +153,7 @@ class SessionManager:
     def prune(self):
         now = time.monotonic()
         with self._lock:
-            expired = [t for t, e in self._sessions.items() if now > e]
+            expired = [t for t, e in self._sessions.items() if now >= e]
             for t in expired:
                 del self._sessions[t]
 
@@ -203,6 +223,20 @@ class QueueOut(Out):
         self.lines.append(clean)
         self.hub.broadcast('log', {'run_id': self.run_id, 'line': clean,
                                    'styles': list(styles)})
+
+
+class ScheduleOut(Out):
+    """Capture schedule validation errors for the JSON API."""
+
+    def __init__(self):
+        super().__init__(color=False)
+        self.errors = []
+
+    def error(self, text):
+        self.errors.append(text)
+
+    def ok(self, text):
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -290,6 +324,7 @@ class WebHandler(BaseHTTPRequestHandler):
     hub = None
     runner = None
     cfg_path = config_mod.DEFAULT_CONFIG_PATH
+    allow_insecure_http = False
 
     # -- helpers -----------------------------------------------------------
 
@@ -323,12 +358,17 @@ class WebHandler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, UnicodeDecodeError):
             return {}
 
+    def _session_cookie_name(self):
+        return (INSECURE_SESSION_COOKIE if self.allow_insecure_http
+                else SESSION_COOKIE)
+
     def _session_token(self):
         cookie = self.headers.get('Cookie', '')
+        prefix = self._session_cookie_name() + '='
         for part in cookie.split(';'):
             part = part.strip()
-            if part.startswith('podman_mgmt_session='):
-                return part[len('podman_mgmt_session='):]
+            if part.startswith(prefix):
+                return part[len(prefix):]
         return None
 
     def _authenticated(self):
@@ -341,11 +381,16 @@ class WebHandler(BaseHTTPRequestHandler):
         return True
 
     def _session_cookie(self, token):
-        return (f'podman_mgmt_session={token}; Path=/; HttpOnly; '
+        name = self._session_cookie_name()
+        secure = '' if self.allow_insecure_http else 'Secure; '
+        return (f'{name}={token}; {secure}Path=/; HttpOnly; '
                 f'SameSite=Strict; Max-Age={SESSION_TTL}')
 
     def _clear_cookie(self):
-        return 'podman_mgmt_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'
+        name = self._session_cookie_name()
+        secure = '' if self.allow_insecure_http else 'Secure; '
+        return (f'{name}=; {secure}Path=/; HttpOnly; SameSite=Strict; '
+                'Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT')
 
     def _load_cfg(self):
         return config_mod.Config(self.cfg_path)
@@ -418,6 +463,14 @@ class WebHandler(BaseHTTPRequestHandler):
                 if not self._require_auth():
                     return
                 self._api_config_post()
+            elif path == '/api/config/test-discord':
+                if not self._require_auth():
+                    return
+                self._api_discord_test()
+            elif path.startswith('/api/targets/'):
+                if not self._require_auth():
+                    return
+                self._api_target_action(path)
             elif path == '/api/schedules':
                 if not self._require_auth():
                     return
@@ -493,6 +546,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 'images': list(t.images),
                 'containers': list(t.containers),
                 'service': t.service,
+                'target_repo': cfg.repos.get(t.name, ''),
             }
             if t.type == 'compose':
                 entry['details_loaded'] = load_compose_details(t)
@@ -506,6 +560,80 @@ class WebHandler(BaseHTTPRequestHandler):
             entry['repos'] = repos_info
             result.append(entry)
         self._send_json({'targets': result})
+
+    def _api_target_action(self, path):
+        """Save an app repository mapping or suggest one from image labels."""
+        rest = path[len('/api/targets/'):]
+        parts = rest.split('/')
+        if len(parts) != 2 or parts[1] not in ('repo', 'fetch-repo'):
+            self._send_error_json(404, 'not found')
+            return
+        name = urllib.parse.unquote(parts[0])
+        action = parts[1]
+        body = self._read_body()
+        target_type = str(body.get('type') or '')
+        cfg = self._load_cfg()
+        matches = [t for t in discover_all(cfg)
+                   if t.name == name and (not target_type or t.type == target_type)]
+        if not matches:
+            self._send_error_json(404, 'Podman app not found')
+            return
+        if len(matches) > 1:
+            self._send_error_json(
+                400, 'app type is required when compose and quadlet names overlap')
+            return
+        target = matches[0]
+
+        if action == 'repo':
+            try:
+                repo = breaking.normalize_repo(body.get('repo', ''))
+            except ValueError as e:
+                self._send_error_json(400, str(e))
+                return
+            if repo and repo != 'skip':
+                try:
+                    metadata = breaking.github_get(
+                        f'https://api.github.com/repos/{repo}', cfg.github_token)
+                    if not isinstance(metadata, dict):
+                        raise ValueError('unexpected GitHub response')
+                except urllib.error.HTTPError as e:
+                    if e.code == 404:
+                        self._send_error_json(
+                            404, f"GitHub repository '{repo}' was not found")
+                    else:
+                        self._send_error_json(
+                            502, f'GitHub verification failed with HTTP {e.code}')
+                    return
+                except (urllib.error.URLError, ValueError, OSError) as e:
+                    self._send_error_json(
+                        502, f'Could not verify GitHub repository: {e}')
+                    return
+            cfg.set_repo(target.name, repo)
+            self._send_json({'ok': True, 'repo': repo})
+            return
+
+        if target.type == 'compose' and not load_compose_details(target):
+            self._send_error_json(400, 'could not read compose configuration')
+            return
+        detected = []
+        for image in target.images:
+            labels = breaking.image_labels(image)
+            repo = breaking.repo_from_label(
+                labels.get('org.opencontainers.image.source', ''))
+            if repo:
+                detected.append((image, repo))
+        repos = sorted({repo for _, repo in detected})
+        if not repos:
+            self._send_error_json(
+                404, 'no GitHub repository found in local image source labels')
+            return
+        if len(repos) > 1:
+            self._send_error_json(
+                409, 'multiple repositories found: ' + ', '.join(repos) +
+                '; use the CLI for image-specific mappings')
+            return
+        image = next(img for img, repo in detected if repo == repos[0])
+        self._send_json({'ok': True, 'repo': repos[0], 'image': image})
 
     # -- API: update -------------------------------------------------------
 
@@ -614,6 +742,29 @@ class WebHandler(BaseHTTPRequestHandler):
             cfg.save()
         self._send_json({'ok': True})
 
+    def _api_discord_test(self):
+        body = self._read_body()
+        raw_webhook = body.get('webhook', '')
+        if not isinstance(raw_webhook, str):
+            self._send_error_json(400, 'webhook must be a string')
+            return
+        webhook = raw_webhook.strip() or self._load_cfg().discord_webhook
+        if not webhook:
+            self._send_error_json(400, 'no Discord webhook configured')
+            return
+        if not _valid_discord_webhook(webhook):
+            self._send_error_json(400, 'enter a valid HTTPS Discord webhook URL')
+            return
+        sent = notify.send(
+            webhook, 'Podiatrist test notification',
+            'Your Discord webhook is configured correctly.', level='ok')
+        if sent:
+            self._send_json({'ok': True, 'message': 'Test message sent to Discord.'})
+        else:
+            self._send_error_json(
+                502, 'Discord did not accept the test message; '
+                'check the webhook URL and network connection')
+
     # -- API: schedules ----------------------------------------------------
 
     def _api_schedules_get(self):
@@ -634,6 +785,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 'dry_run': bool(sched.get('dry_run')),
                 'force': bool(sched.get('force')),
                 'strict': bool(sched.get('strict')),
+                'prune': bool(sched.get('prune', True)),
                 'enabled': bool(sched.get('enabled')),
                 'timer_enabled': enabled,
                 'timer_active': active,
@@ -653,6 +805,7 @@ class WebHandler(BaseHTTPRequestHandler):
             dry_run=bool(body.get('dry_run')),
             force=bool(body.get('force')),
             strict=bool(body.get('strict')),
+            prune=bool(body.get('prune', True)),
             enabled=not bool(body.get('disabled')),
         )
         if ok:
@@ -661,7 +814,7 @@ class WebHandler(BaseHTTPRequestHandler):
             self._send_error_json(400, 'failed to create schedule')
 
     def _api_schedule_action(self, path):
-        # /api/schedules/<name>          -> update targets/options
+        # /api/schedules/<name>          -> update schedule
         # /api/schedules/<name>/<action> -> enable / disable / run
         rest = path[len('/api/schedules/'):]
         parts = rest.split('/')
@@ -696,18 +849,13 @@ class WebHandler(BaseHTTPRequestHandler):
             self._send_error_json(400, f'failed to {action} schedule')
 
     def _api_schedule_update(self, name):
-        """Update a schedule's targets and options in config.json.
-
-        The systemd units only reference the schedule name and read the
-        targets/options from config.json at run time, so no daemon-reload
-        is needed for these changes.
-        """
+        """Update schedule options, name, and calendar specification."""
         body = self._read_body()
         cfg = self._load_cfg()
-        sched = cfg.data.get('schedules', {}).get(name)
-        if not sched:
+        if name not in cfg.schedules:
             self._send_error_json(404, 'schedule not found')
             return
+        targets = None
         if 'targets' in body:
             targets = body['targets']
             if (not isinstance(targets, list) or not targets
@@ -715,12 +863,24 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._send_error_json(
                     400, 'targets must be a non-empty list of names')
                 return
-            sched['targets'] = targets
-        for flag in ('dry_run', 'force', 'strict'):
-            if flag in body:
-                sched[flag] = bool(body[flag])
-        cfg.save()
-        self._send_json({'ok': True})
+        raw_name = body.get('name', name)
+        new_name = raw_name.strip() if isinstance(raw_name, str) else ''
+        calendar = None
+        if 'calendar' in body:
+            raw_calendar = body['calendar']
+            calendar = (raw_calendar.strip()
+                        if isinstance(raw_calendar, str) else '')
+        options = {key: (bool(body[key]) if key in body else None)
+                   for key in ('dry_run', 'force', 'strict', 'prune')}
+        out = ScheduleOut()
+        ok = schedule_mod.update(
+            cfg, out, name, new_name=new_name, calendar=calendar,
+            targets=targets, **options)
+        if ok:
+            self._send_json({'ok': True, 'name': new_name})
+        else:
+            self._send_error_json(
+                400, '; '.join(out.errors) or 'failed to update schedule')
 
     def _api_schedule_delete(self, name):
         cfg = self._load_cfg()
@@ -799,6 +959,9 @@ def serve(port=9449, host='0.0.0.0', config_path=None):
     WebHandler.runner = runner
     if config_path:
         WebHandler.cfg_path = config_path
+    cfg = config_mod.Config(WebHandler.cfg_path)
+    WebHandler.allow_insecure_http = bool(
+        cfg.data.get('allow_insecure_http', False))
 
     # Prune expired sessions periodically
     def prune_loop():
@@ -809,6 +972,9 @@ def serve(port=9449, host='0.0.0.0', config_path=None):
 
     server = ThreadingHTTPServer((host, port), WebHandler)
     print(f'Podiatrist listening on http://{host}:{port}')
+    if WebHandler.allow_insecure_http:
+        print('WARNING: allow_insecure_http is enabled; session cookies are '
+              'not Secure. Use only on a trusted network.', flush=True)
     if not auth_store.has_users():
         print('No users configured yet — open the URL and create an account.')
     try:

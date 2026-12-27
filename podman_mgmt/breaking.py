@@ -70,6 +70,22 @@ def repo_from_label(source_url):
     return repo
 
 
+def normalize_repo(value):
+    """Normalize a repository mapping to 'owner/repo', 'skip', or ''."""
+    value = str(value or '').strip()
+    if not value or value.lower() == 'auto':
+        return ''
+    if value.lower() == 'skip':
+        return 'skip'
+    repo = repo_from_label(value) or value
+    if repo.endswith('.git'):
+        repo = repo[:-len('.git')]
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo):
+        raise ValueError(
+            'repository must be owner/repo, a GitHub URL, skip, or empty')
+    return repo
+
+
 def image_labels(image_id):
     """Labels of an image (by id or name) as a dict."""
     r = run(['podman', 'image', 'inspect', '--format', '{{json .Config.Labels}}',
