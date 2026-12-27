@@ -13,6 +13,8 @@ A self-hosted web dashboard for managing Podman container updates, with compose 
 
 Podiatrist combines update management for `podman-compose` stacks and Quadlet containers in one Python application. It can run from the command line, through its web GUI, or automatically through systemd timers.
 
+![Podiatrist web GUI: Podman apps with compose and Quadlet targets, repository-status badges, and update controls](docs/screenshot.png)
+
 ## Features
 
 - Compose stack and Quadlet container discovery
