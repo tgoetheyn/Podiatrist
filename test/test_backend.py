@@ -62,7 +62,7 @@ class ServeConfigTests(unittest.TestCase):
     def test_serve_reads_explicit_lan_http_opt_in(self):
         class FakeAuthStore:
             def __init__(self):
-                pass
+                self.load_error = None
 
             def has_users(self):
                 return True
@@ -515,6 +515,151 @@ class ScheduleExecutionTests(unittest.TestCase):
                     recorded = next(job for job in store.list_jobs()
                                     if job['run_id'] == run_id)
                     self.assertEqual(recorded['prune'], expected)
+
+
+class SecurityUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_serve_defaults_to_all_interfaces(self):
+        import inspect
+        sig = inspect.signature(web.serve)
+        self.assertEqual(sig.parameters['host'].default, '0.0.0.0')
+
+    def test_lan_http_mode_is_the_config_default(self):
+        path = os.path.join(self.tmp.name, 'missing.json')
+        self.assertTrue(Config(path).data['allow_insecure_http'])
+
+    def test_config_save_restricts_permissions(self):
+        path = os.path.join(self.tmp.name, 'config.json')
+        with open(path, 'w') as f:
+            f.write('{}')
+        os.chmod(path, 0o644)
+        cfg = Config(path)
+        cfg.data['github_token'] = 'secret-token'
+        cfg.save()
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(Config(path).data['github_token'], 'secret-token')
+
+    def test_auth_store_fails_closed_on_corrupt_file(self):
+        path = os.path.join(self.tmp.name, 'auth.json')
+        with open(path, 'w') as f:
+            f.write('{not json')
+        store = web.AuthStore(path)
+        self.assertIsNotNone(store.load_error)
+        self.assertEqual(store.users, {})
+        self.assertFalse(store.has_users())
+
+    def test_auth_store_loads_valid_file_without_error(self):
+        path = os.path.join(self.tmp.name, 'auth.json')
+        with patch('podman_mgmt.web.PBKDF2_ITERATIONS', 1000):
+            store = web.AuthStore(path)
+            store.set_password('admin', 'test-password')
+            reloaded = web.AuthStore(path)
+            self.assertIsNone(reloaded.load_error)
+            self.assertTrue(reloaded.has_users())
+            self.assertTrue(reloaded.verify('admin', 'test-password'))
+            self.assertFalse(reloaded.verify('admin', 'wrong-password'))
+
+
+class SecurityHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.auth_path = os.path.join(self.tmp.name, 'auth.json')
+        self.config_path = os.path.join(self.tmp.name, 'config.json')
+        write_config(self.config_path)
+
+        # Fresh handler subclass per test so class-level state is isolated.
+        self.Handler = type('Handler', (web.WebHandler,), {})
+        self.Handler.auth_store = web.AuthStore(self.auth_path)
+        self.Handler.sessions = web.SessionManager()
+        self.Handler.rate_limiter = web.LoginRateLimiter()
+        self.Handler.hub = web.SSEHub()
+        self.Handler.runner = SimpleNamespace(running=False)
+        self.Handler.cfg_path = self.config_path
+        self.Handler.allow_insecure_http = False
+        iterations = patch('podman_mgmt.web.PBKDF2_ITERATIONS', 1000)
+        iterations.start()
+        self.addCleanup(iterations.stop)
+        self.server = web.ThreadingHTTPServer(('127.0.0.1', 0), self.Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+        self.addCleanup(self._stop_server)
+
+    def _stop_server(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def request(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection(
+            '127.0.0.1', self.server.server_port, timeout=5)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            response = conn.getresponse()
+            data = response.read()
+            header_dict = {k.lower(): v for k, v in response.getheaders()}
+            return response.status, header_dict, data
+        finally:
+            conn.close()
+
+    def post_json(self, path, payload):
+        return self.request('POST', path, body=json.dumps(payload),
+                            headers={'Content-Type': 'application/json'})
+
+    def test_security_headers_on_api_and_static_responses(self):
+        for path in ('/api/auth/status', '/', '/static/app.js'):
+            with self.subTest(path=path):
+                status, headers, _ = self.request('GET', path)
+                self.assertEqual(status, 200)
+                self.assertIn('content-security-policy', headers)
+                self.assertIn("script-src 'self'",
+                              headers['content-security-policy'])
+                self.assertIn('frame-ancestors',
+                              headers['content-security-policy'])
+                self.assertEqual(headers.get('x-content-type-options'),
+                                 'nosniff')
+                self.assertEqual(headers.get('x-frame-options'), 'DENY')
+                self.assertEqual(headers.get('referrer-policy'), 'no-referrer')
+
+    def test_setup_creates_first_user_then_refuses(self):
+        status, headers, _ = self.post_json(
+            '/api/setup', {'username': 'admin', 'password': 'test-password'})
+        self.assertEqual(status, 200)
+        self.assertIn('__Host-podiatrist_session=', headers.get('set-cookie', ''))
+        status, _, data = self.post_json(
+            '/api/setup', {'username': 'other', 'password': 'test-password'})
+        self.assertEqual(status, 403)
+        self.assertIn('error', json.loads(data))
+
+    def test_setup_refused_when_credential_store_unreadable(self):
+        with open(self.auth_path, 'w') as f:
+            f.write('{corrupt')
+        self.Handler.auth_store = web.AuthStore(self.auth_path)
+        status, _, data = self.post_json(
+            '/api/setup', {'username': 'admin', 'password': 'test-password'})
+        self.assertEqual(status, 503)
+        self.assertIn('unreadable', json.loads(data)['error'])
+        self.assertFalse(self.Handler.auth_store.has_users())
+
+    def test_setup_is_rate_limited_per_ip(self):
+        statuses = [self.post_json('/api/setup', {})[0] for _ in range(6)]
+        self.assertEqual(statuses, [400, 400, 400, 400, 400, 429])
+        self.assertFalse(self.Handler.auth_store.has_users())
+
+    def test_internal_error_response_is_generic(self):
+        broken = Mock()
+        broken.has_users.side_effect = RuntimeError('s3cret /private/path')
+        self.Handler.auth_store = broken
+        with patch('podman_mgmt.web.traceback.print_exc'):
+            status, _, data = self.request('GET', '/api/auth/status')
+        self.assertEqual(status, 500)
+        self.assertEqual(json.loads(data), {'error': 'internal server error'})
+        self.assertNotIn(b's3cret', data)
+        self.assertNotIn(b'/private/path', data)
 
 
 if __name__ == '__main__':

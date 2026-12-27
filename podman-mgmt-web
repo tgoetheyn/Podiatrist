@@ -6,6 +6,12 @@ Credentials are stored PBKDF2-hashed in .webgui_auth.json next to this script.
 
 Usage:
     ./podman-mgmt-web [--port 9449] [--host 0.0.0.0] [--config PATH]
+
+The default bind address is 0.0.0.0 (all interfaces) with LAN HTTP mode
+(allow_insecure_http) enabled: plain HTTP and non-Secure session cookies.
+Use only on a trusted network and never expose the port to the internet.
+For a secure setup, bind 127.0.0.1, set allow_insecure_http to false in
+config.json, and put an HTTPS reverse proxy in front for remote access.
 """
 
 import argparse
@@ -23,7 +29,8 @@ if __name__ == '__main__':
     parser.add_argument('--port', type=int, default=9449,
                         help='port to listen on (default: 9449)')
     parser.add_argument('--host', default='0.0.0.0',
-                        help='host/address to bind (default: 0.0.0.0)')
+                        help='host/address to bind (default: 0.0.0.0, all '
+                             'interfaces - trusted LAN only)')
     parser.add_argument('--config', default=None,
                         help='path to config.json')
     args = parser.parse_args()

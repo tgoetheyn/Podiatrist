@@ -3,7 +3,7 @@
   "github_token": "",
   "notify_success": false,
   "health_timeout": 60,
-  "allow_insecure_http": false,
+  "allow_insecure_http": true,
   "repos": {},
   "schedules": {}
 }

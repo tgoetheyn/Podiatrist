@@ -78,6 +78,7 @@ fi
 
 if [[ ! -f "$APP_DIR/config.json" ]]; then
     cp "$APP_DIR/config.example.json" "$APP_DIR/config.json"
+    chmod 600 "$APP_DIR/config.json"
     echo "Created $APP_DIR/config.json from the example; review it before updating containers."
 fi
 

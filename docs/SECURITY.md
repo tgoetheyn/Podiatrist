@@ -15,19 +15,21 @@ Use `config.example.json` for new installations. Never paste real secrets into i
 
 ## Web access
 
-The built-in server is plain HTTP. By default, bind it to `127.0.0.1` and place it behind an HTTPS reverse proxy when access from another machine is required. Browsers reject `Secure` cookies over remote plain HTTP. Chromium permits them on `http://localhost` for local use, but not on `http://127.0.0.1`; use `localhost` rather than the IP address for local access.
+The built-in server is plain HTTP. By default it binds to `0.0.0.0` (all interfaces) with LAN HTTP mode enabled (`allow_insecure_http: true`): plain-HTTP login from other machines using a host-only `podiatrist_session` cookie without `Secure`. Passwords, session tokens, and API data then travel unencrypted and can be intercepted, and the unauthenticated first-run setup endpoint is reachable from the network until an administrator account is created. Use this mode only on a trusted LAN and never expose the port to the internet. The setting is read at startup, requires a restart to change, and cannot be changed through the web API.
 
-For a trusted LAN only, `allow_insecure_http: true` in `config.json` explicitly enables plain-HTTP login from other machines. This uses a separate host-only `podiatrist_session` cookie without `Secure`. Passwords, session tokens, and API data then travel unencrypted and can be intercepted. Do not enable this mode on an untrusted network or expose the port to the internet. The setting is read at startup, requires a restart to change, and cannot be changed through the web API.
+For a secure setup, set `allow_insecure_http: false` in `config.json`, bind to `127.0.0.1`, and place the server behind an HTTPS reverse proxy for remote access. Browsers reject `Secure` cookies over remote plain HTTP. Chromium permits them on `http://localhost` for local use, but not on `http://127.0.0.1`; use `localhost` rather than the IP address for local access in secure mode.
 
 ## Authentication
 
-Authentication uses PBKDF2-HMAC-SHA256 with 600,000 iterations and a random salt per user. Sessions expire server-side after six hours. Secure mode uses the host-only `__Host-podiatrist_session` cookie with `Secure`, `Path=/`, `HttpOnly`, `SameSite=Strict`, and a six-hour `Max-Age`. Explicit LAN HTTP mode uses `podiatrist_session` with the same protections except `Secure`. Logout clears both the server-side session and the active mode's cookie. Login attempts are rate-limited. Sessions are memory-only, so a service restart invalidates them.
+Authentication uses PBKDF2-HMAC-SHA256 with 600,000 iterations and a random salt per user. Sessions expire server-side after six hours. Secure mode (`allow_insecure_http: false`) uses the host-only `__Host-podiatrist_session` cookie with `Secure`, `Path=/`, `HttpOnly`, `SameSite=Strict`, and a six-hour `Max-Age`. LAN HTTP mode (the default) uses `podiatrist_session` with the same protections except `Secure`. Logout clears both the server-side session and the active mode's cookie. Login attempts are rate-limited. Sessions are memory-only, so a service restart invalidates them.
+
+First-run setup (`POST /api/setup`) is unauthenticated by design but only works while no users exist, is rate-limited per IP like login, and is refused while the credential store is unreadable: if `.webgui_auth.json` exists but cannot be parsed, the server fails closed — login and setup stay disabled and a warning is printed at startup — instead of treating a corrupt file as "no users". All responses carry `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, and `Referrer-Policy` headers, and unexpected server errors are logged server-side while clients receive a generic message.
 
 Reset an existing user's password only from the CLI with `./podman-mgmt reset-password USERNAME`. The command prompts without echoing the new password. Restart `podman-mgmt-web.service` afterwards to invalidate sessions that were already logged in.
 
 ## Secrets and logs
 
-Prefer `DISCORD_WEBHOOK` and `GITHUB_TOKEN` environment variables where appropriate. If secrets are stored in `config.json`, restrict that file to the service account.
+Prefer `DISCORD_WEBHOOK` and `GITHUB_TOKEN` environment variables where appropriate. `config.json` is written with mode `0600` because it can contain secrets; keep it restricted to the service account.
 
 Job logs can contain image names, filesystem paths, registry output, and other operational details. Keep `history.db` private with mode `0600`, and do not publish database files or log exports without reviewing them.
 

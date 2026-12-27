@@ -4,9 +4,11 @@ Pure standard library. Serves a single-page app from webgui/ and wraps the
 existing podman_mgmt modules (discovery, update, schedule, config) in a
 JSON REST API. Authentication uses PBKDF2-HMAC-SHA256 password hashing with
 per-user salt; credentials are stored in .webgui_auth.json (chmod 600).
-Session tokens are random, kept in memory, and transmitted via Secure,
-HttpOnly, SameSite=Strict, host-only cookies by default. An explicit
-allow_insecure_http configuration opt-in supports trusted plain-HTTP LANs.
+Session tokens are random, kept in memory, and transmitted via HttpOnly,
+SameSite=Strict, host-only cookies. LAN HTTP mode (allow_insecure_http,
+enabled by default) uses plain HTTP with non-Secure cookies on trusted
+LANs; set allow_insecure_http to false for Secure __Host- cookies, for
+example behind an HTTPS reverse proxy.
 """
 
 import hashlib
@@ -18,6 +20,7 @@ import queue
 import secrets
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -76,6 +79,7 @@ class AuthStore:
     def __init__(self, path=AUTH_FILE):
         self.path = path
         self.users = {}
+        self.load_error = None
         self._load()
 
     def _load(self):
@@ -84,13 +88,17 @@ class AuthStore:
         try:
             with open(self.path) as f:
                 data = json.load(f)
+            users = {}
             for username, entry in data.get('users', {}).items():
-                self.users[username] = {
+                users[username] = {
                     'salt': bytes.fromhex(entry['salt']),
                     'hash': bytes.fromhex(entry['hash']),
                 }
-        except (json.JSONDecodeError, OSError, KeyError, ValueError):
-            pass
+            self.users = users
+        except (json.JSONDecodeError, OSError, KeyError, ValueError) as e:
+            # Fail closed: an unreadable credential store must not re-open
+            # first-run setup or silently drop existing users.
+            self.load_error = e
 
     def save(self):
         data = {'users': {u: {'salt': e['salt'].hex(), 'hash': e['hash'].hex()}
@@ -326,7 +334,24 @@ class WebHandler(BaseHTTPRequestHandler):
     cfg_path = config_mod.DEFAULT_CONFIG_PATH
     allow_insecure_http = False
 
+    # Applied to every response. style-src allows inline style attributes
+    # used by the SPA markup; scripts are strictly same-origin.
+    SECURITY_HEADERS = {
+        'Content-Security-Policy': (
+            "default-src 'self'; script-src 'self'; style-src 'self' "
+            "'unsafe-inline'; img-src 'self'; connect-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+    }
+
     # -- helpers -----------------------------------------------------------
+
+    def send_response(self, code, message=None):
+        super().send_response(code, message)
+        for name, value in self.SECURITY_HEADERS.items():
+            self.send_header(name, value)
 
     def log_message(self, fmt, *args):
         pass  # quiet; uncomment for debugging
@@ -438,8 +463,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._serve_static(path[len('/static/'):])
             else:
                 self._send_error_json(404, 'not found')
-        except Exception as e:
-            self._send_error_json(500, str(e))
+        except Exception:
+            traceback.print_exc()
+            self._send_error_json(500, 'internal server error')
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -481,8 +507,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._api_schedule_action(path)
             else:
                 self._send_error_json(404, 'not found')
-        except Exception as e:
-            self._send_error_json(500, str(e))
+        except Exception:
+            traceback.print_exc()
+            self._send_error_json(500, 'internal server error')
 
     def do_DELETE(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -495,8 +522,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._api_schedule_delete(name)
             else:
                 self._send_error_json(404, 'not found')
-        except Exception as e:
-            self._send_error_json(500, str(e))
+        except Exception:
+            traceback.print_exc()
+            self._send_error_json(500, 'internal server error')
 
     # -- auth endpoints ----------------------------------------------------
 
@@ -518,9 +546,20 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def _api_setup(self):
         """First-run: create the initial admin user (only when no users exist)."""
+        if self.auth_store.load_error is not None:
+            self._send_error_json(
+                503, 'credential store is unreadable; repair it and '
+                     'restart the service')
+            return
+        ip = self._client_ip()
+        if not self.rate_limiter.allowed(ip):
+            self._send_error_json(429, 'too many attempts, try again later')
+            return
         if self.auth_store.has_users():
             self._send_error_json(403, 'setup already completed')
             return
+        # Throttle repeated setup attempts from the same IP.
+        self.rate_limiter.record_failure(ip)
         body = self._read_body()
         username = str(body.get('username', '')).strip()
         password = str(body.get('password', ''))
@@ -961,7 +1000,7 @@ def serve(port=9449, host='0.0.0.0', config_path=None):
         WebHandler.cfg_path = config_path
     cfg = config_mod.Config(WebHandler.cfg_path)
     WebHandler.allow_insecure_http = bool(
-        cfg.data.get('allow_insecure_http', False))
+        cfg.data.get('allow_insecure_http', True))
 
     # Prune expired sessions periodically
     def prune_loop():
@@ -975,7 +1014,12 @@ def serve(port=9449, host='0.0.0.0', config_path=None):
     if WebHandler.allow_insecure_http:
         print('WARNING: allow_insecure_http is enabled; session cookies are '
               'not Secure. Use only on a trusted network.', flush=True)
-    if not auth_store.has_users():
+    if auth_store.load_error is not None:
+        print(f'WARNING: credential store {auth_store.path} is unreadable '
+              f'({auth_store.load_error}); login and first-run setup are '
+              'disabled until it is repaired or removed and the service is '
+              'restarted.', flush=True)
+    elif not auth_store.has_users():
         print('No users configured yet — open the URL and create an account.')
     try:
         server.serve_forever()

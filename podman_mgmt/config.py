@@ -13,7 +13,7 @@ DEFAULTS = {
     'github_token': '',
     'notify_success': False,
     'health_timeout': 60,
-    'allow_insecure_http': False,
+    'allow_insecure_http': True,
     'repos': {},
     'schedules': {},
 }
@@ -46,6 +46,8 @@ class Config:
         with open(tmp, 'w') as f:
             json.dump(self.data, f, indent=2)
             f.write('\n')
+        # May contain the Discord webhook and GitHub token: keep it private.
+        os.chmod(tmp, 0o600)
         os.replace(tmp, self.path)
 
     # --- accessors (environment variables override the config file) ---

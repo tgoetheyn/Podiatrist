@@ -2,7 +2,7 @@
 
 ## Application configuration
 
-Podiatrist reads `config.json` beside the executables. Start with `config.example.json`; the real `config.json` is ignored by Git.
+Podiatrist reads `config.json` beside the executables. Start with `config.example.json`; the real `config.json` is ignored by Git. Because it can contain the Discord webhook and GitHub token, it is written with mode `0600` on every save (and by the installer); keep it restricted to the service account.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -12,7 +12,7 @@ Podiatrist reads `config.json` beside the executables. Start with `config.exampl
 | `github_token` | `''` | GitHub API token; `GITHUB_TOKEN` overrides it. |
 | `notify_success` | `false` | Send a Discord summary after fully successful runs. |
 | `health_timeout` | `60` | Seconds to wait for health after an update. |
-| `allow_insecure_http` | `false` | Explicitly allow non-`Secure` session cookies for a trusted plain-HTTP LAN. Read at startup; requires a restart to change. |
+| `allow_insecure_http` | `true` | LAN HTTP mode: plain-HTTP login and non-`Secure` session cookies for a trusted LAN. Set to `false` for Secure cookies, e.g. behind an HTTPS reverse proxy. Read at startup; requires a restart to change. |
 | `repos` | `{}` | Image or target to GitHub repository mappings, or `skip`. |
 | `schedules` | `{}` | Schedule definitions managed by the CLI or web GUI. |
 
@@ -30,7 +30,7 @@ Use absolute paths for custom discovery directories. Environment variables are p
 
 Web credentials are stored separately in `.webgui_auth.json`, not in `config.json`. Each password has a random salt and a PBKDF2-HMAC-SHA256 hash with 600,000 iterations. The file is written with mode `0600`.
 
-Sessions use random, memory-only tokens and expire six hours after login. The default and trusted-LAN cookie formats, including HTTPS requirements and the security tradeoffs of `allow_insecure_http`, are described in [Security](SECURITY.md). Restarting the web service invalidates all sessions.
+Sessions use random, memory-only tokens and expire six hours after login. The LAN and secure cookie formats, including HTTPS requirements and the security tradeoffs of `allow_insecure_http`, are described in [Security](SECURITY.md). Restarting the web service invalidates all sessions.
 
 ## Schedule storage
 

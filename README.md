@@ -39,13 +39,13 @@ cp config.example.json config.json
 # Review config.json, then discover targets:
 ./podman-mgmt list
 
-# Start the web GUI on localhost:
-./podman-mgmt-web --host 127.0.0.1 --port 9449
+# Start the web GUI (default: LAN HTTP mode on all interfaces):
+./podman-mgmt-web --port 9449
 ```
 
-Open `http://localhost:9449` and create the initial administrator account. Use `localhost`, rather than `127.0.0.1`, for persistent local login in Chromium.
+Open `http://localhost:9449` — or `http://<host-ip>:9449` from another machine — and create the initial administrator account.
 
-For remote access, use an HTTPS reverse proxy. On a trusted LAN only, `allow_insecure_http: true` explicitly permits plain HTTP with non-`Secure` cookies and unencrypted login traffic. See [the installation guide](docs/INSTALL.md) for systemd setup and [Security](docs/SECURITY.md) before choosing a remote-access mode.
+By default the GUI runs in LAN HTTP mode: plain HTTP on all interfaces with non-`Secure` cookies and unencrypted login traffic. Use it only on a trusted LAN and never expose the port to the internet. For a secure setup, set `allow_insecure_http: false` in `config.json`, bind to `127.0.0.1`, and use an HTTPS reverse proxy for remote access. See [the installation guide](docs/INSTALL.md) for systemd setup and [Security](docs/SECURITY.md) before choosing a remote-access mode.
 
 To install the systemd service on the default port:
 
