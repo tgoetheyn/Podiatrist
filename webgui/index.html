@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Podiatrist</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#128230;</text></svg>">
+</head>
+<body>
+  <div id="app">
+    <!-- Login / Setup view -->
+    <div id="view-auth" class="auth-container hidden">
+      <div class="auth-card">
+        <div class="auth-logo">&#128230;</div>
+        <h1 class="auth-title">Podiatrist</h1>
+        <p class="auth-subtitle" id="auth-subtitle">Sign in to continue</p>
+        <form id="form-auth" autocomplete="off">
+          <div class="form-group">
+            <label for="auth-username">Username</label>
+            <input type="text" id="auth-username" name="username" required
+                   autocomplete="username" placeholder="admin">
+          </div>
+          <div class="form-group">
+            <label for="auth-password">Password</label>
+            <input type="password" id="auth-password" name="password" required
+                   autocomplete="current-password" placeholder="••••••••">
+          </div>
+          <div id="auth-error" class="form-error hidden"></div>
+          <button type="submit" class="btn btn-primary btn-block" id="auth-submit">
+            Sign In
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Main app view -->
+    <div id="view-main" class="hidden">
+      <nav class="sidebar">
+        <div class="sidebar-header">
+          <span class="sidebar-logo">&#128230;</span>
+          <span class="sidebar-title">Podiatrist</span>
+        </div>
+        <ul class="sidebar-nav">
+          <li><a href="#" data-view="targets" class="nav-link active">
+            <span class="nav-icon">&#128230;</span> Targets</a></li>
+          <li><a href="#" data-view="jobs" class="nav-link">
+            <span class="nav-icon">J</span> Jobs</a></li>
+          <li><a href="#" data-view="schedules" class="nav-link">
+            <span class="nav-icon">&#9200;</span> Schedules</a></li>
+          <li><a href="#" data-view="settings" class="nav-link">
+            <span class="nav-icon">&#9881;&#65039;</span> Settings</a></li>
+        </ul>
+        <div class="sidebar-footer">
+          <button id="btn-logout" class="btn btn-ghost btn-block">Sign Out</button>
+        </div>
+      </nav>
+
+      <main class="main-content">
+        <!-- Targets (merged dashboard + updates) -->
+        <section id="page-targets" class="page hidden">
+          <div class="page-header">
+            <h2>Targets</h2>
+            <button class="btn btn-secondary" id="btn-refresh-targets">Refresh</button>
+          </div>
+          <div id="targets-status" class="status-banner hidden"></div>
+
+          <div class="card">
+            <div class="card-body">
+              <div class="form-row form-row-inline">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-dry-run"> Dry run (check only)
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-force"> Force
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-strict"> Strict
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="opt-no-prune"> Skip prune
+                </label>
+              </div>
+              <div class="form-actions" style="justify-content:flex-start">
+                <button class="btn btn-primary" id="btn-update-all">Update All</button>
+                <button class="btn btn-secondary" id="btn-update-selected">
+                  Update Selected (<span id="selected-count">0</span>)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="targets-list"></div>
+
+          <div class="card" id="update-output-card" style="display:none">
+            <div class="card-header">
+              <h3>Output</h3>
+              <span id="update-status-badge" class="badge"></span>
+            </div>
+            <div class="card-body">
+              <pre id="update-output" class="terminal-output"></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- Job history -->
+        <section id="page-jobs" class="page hidden">
+          <div class="page-header">
+            <h2>Jobs</h2>
+            <button class="btn btn-secondary" id="btn-refresh-jobs">Refresh</button>
+          </div>
+          <p class="form-hint" style="margin:-12px 0 16px">
+            Update runs from the last 30 days; times are shown in Europe/Brussels.
+            Click a job for target outcomes and logs.
+          </p>
+          <div id="jobs-list"></div>
+        </section>
+
+        <!-- Schedules -->
+        <section id="page-schedules" class="page hidden">
+          <div class="page-header">
+            <h2>Schedules</h2>
+            <button class="btn btn-primary" id="btn-new-schedule">New Schedule</button>
+          </div>
+          <p class="form-hint" style="margin:-12px 0 16px">
+            Click a schedule to view details and add/remove targets.
+          </p>
+          <div id="schedules-list"></div>
+
+          <!-- New schedule form (hidden by default) -->
+          <div class="card hidden" id="schedule-form-card">
+            <div class="card-header"><h3>Create Schedule</h3></div>
+            <div class="card-body">
+              <form id="form-schedule">
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="sched-name">Name</label>
+                    <input type="text" id="sched-name" required placeholder="weekly">
+                  </div>
+                </div>
+                <div class="form-row form-row-inline">
+                  <div class="form-group">
+                    <label for="sched-calendar">Calendar spec</label>
+                    <input type="text" id="sched-calendar" placeholder="Sun 04:00">
+                  </div>
+                  <div class="form-group">
+                    <label for="sched-interval">or Interval</label>
+                    <input type="text" id="sched-interval" placeholder="12h / 7d">
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div class="form-group">
+                    <label>Targets (none selected = all)</label>
+                    <div class="target-checkboxes" id="sched-targets"></div>
+                  </div>
+                </div>
+                <div class="form-row form-row-inline">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="sched-dry-run"> Dry run
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="sched-force"> Force
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="sched-strict"> Strict
+                  </label>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="sched-disabled"> Create disabled
+                  </label>
+                </div>
+                <div class="form-actions">
+                  <button type="button" class="btn btn-secondary" id="btn-cancel-schedule">Cancel</button>
+                  <button type="submit" class="btn btn-primary">Create</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- Settings -->
+        <section id="page-settings" class="page hidden">
+          <div class="page-header">
+            <h2>Settings</h2>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3>Notifications &amp; API</h3></div>
+            <div class="card-body">
+              <form id="form-settings">
+                <div class="form-group">
+                  <label for="set-discord">Discord Webhook URL</label>
+                  <input type="text" id="set-discord" placeholder="https://discord.com/api/webhooks/...">
+                  <small class="form-hint" id="hint-discord"></small>
+                </div>
+                <div class="form-group">
+                  <label for="set-github">GitHub Token</label>
+                  <input type="password" id="set-github" placeholder="ghp_...">
+                  <small class="form-hint" id="hint-github"></small>
+                </div>
+                <div class="form-group">
+                  <label for="set-health-timeout">Health check timeout (seconds)</label>
+                  <input type="number" id="set-health-timeout" min="0" max="600">
+                </div>
+                <div class="form-group">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="set-notify-success"> Notify on success
+                  </label>
+                </div>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary">Save Settings</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h3>Repository Mapping</h3></div>
+            <div class="card-body">
+              <p class="form-hint">Map image or target names to GitHub repos for breaking-change detection. Use <code>skip</code> to disable checking, or leave empty to auto-detect.</p>
+              <div id="repos-list" class="repos-list"></div>
+              <div class="form-row form-row-inline" style="margin-top:12px">
+                <div class="form-group" style="flex:2">
+                  <input type="text" id="repo-key" placeholder="image or target name">
+                </div>
+                <div class="form-group" style="flex:2">
+                  <input type="text" id="repo-value" placeholder="owner/repo or skip">
+                </div>
+                <button class="btn btn-secondary" id="btn-add-repo">Add</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Toast notifications -->
+  <div id="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

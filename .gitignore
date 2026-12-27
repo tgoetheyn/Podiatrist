@@ -1,0 +1,22 @@
+# Local configuration and credentials — never commit these
+config.json
+.webgui_auth.json
+.env
+.env.*
+!.env.example
+*.tmp
+
+# Local job history and update locks
+history.db
+history.db-wal
+history.db-shm
+.update.lock
+*.log
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Editor and operating-system files
+.DS_Store
+*.swp
